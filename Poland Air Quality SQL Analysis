@@ -1,0 +1,31 @@
+# Poland Air Quality SQL Analysis
+
+This project explores air pollution trends across major Polish cities using SQL.
+It demonstrates data cleaning, window functions, trend analysis, and insights useful for policy and environment research.
+
+## Dataset
+- Source: European Environment Agency (EEA)
+- Columns: date, city, pm25, pm10, no2, temperature, humidity
+
+## Key Analyses
+- Highest polluted cities
+- Seasonal PM2.5 comparison
+- Weekend vs weekday air quality
+- 7-day rolling averages
+- Trends for 2010–2024
+
+## Technologies
+- SQL Server
+- Window Functions
+- Temp Tables
+- Views
+- CTEs
+
+## Example Queries
+
+### Highest PM2.5 by City
+```sql
+SELECT city, MAX(pm25) AS Max_PM25
+FROM PolandAirQuality
+GROUP BY city
+ORDER BY Max_PM25 DESC;
