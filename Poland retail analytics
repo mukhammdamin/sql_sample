@@ -1,0 +1,380 @@
+import numpy as np
+import pandas as pd
+
+
+def load_sample_data() -> dict[str, pd.DataFrame]:
+    """01 & 02: Create sample DataFrames (customers, products, orders, order_items)."""
+    customers = pd.DataFrame(
+        {
+            "customer_id": [1, 2, 3, 4, 5],
+            "first_name": ["Anna", "Piotr", "Marta", "Tomasz", "Agnieszka"],
+            "last_name": ["Kowalska", "Nowak", "Wiśniewska", "Lewandowski", "Wójcik"],
+            "city": ["Warszawa", "Kraków", "Gdańsk", None, "Wrocław"],
+            "registration_date": pd.to_datetime(
+                ["2022-03-01", "2021-11-15", "2023-01-20", "2022-07-05", "2020-06-02"]
+            ),
+        }
+    )
+
+    products = pd.DataFrame(
+        {
+            "product_id": [1, 2, 3, 4, 5, 6, 7],
+            "product_name": [
+                "Chleb tradycyjny",
+                "Mleko 1L",
+                "Kawa mielona 250g",
+                "Buty sportowe",
+                "Kurtka zimowa",
+                "Sok pomarańczowy 1L",
+                "Szczoteczka do zębów",
+            ],
+            "category": [
+                "Grocery",
+                "Grocery",
+                "Grocery",
+                "Footwear",
+                "Apparel",
+                "Grocery",
+                "Home",
+            ],
+            "price": [4.50, 3.20, 18.99, 249.00, 399.00, 6.50, 9.99],
+        }
+    )
+
+    orders = pd.DataFrame(
+        {
+            "order_id": [1, 2, 3, 4, 5, 6],
+            "customer_id": [1, 1, 2, 3, 4, 5],
+            "order_date": pd.to_datetime(
+                [
+                    "2024-01-02",
+                    "2024-02-05",
+                    "2024-03-10",
+                    "2024-03-10",
+                    "2024-04-01",
+                    "2024-04-15",
+                ]
+            ),
+            "store_location": [
+                "Warszawa - Centrum",
+                "Warszawa - Wilanów",
+                "Kraków - Stare Miasto",
+                "Gdańsk - Wrzeszcz",
+                None,
+                "Wrocław - Rynek",
+            ],
+        }
+    )
+
+    order_items = pd.DataFrame(
+        {
+            "order_item_id": range(1, 11),
+            "order_id": [1, 1, 2, 2, 3, 4, 4, 5, 6, 6],
+            "product_id": [1, 2, 3, 6, 4, 1, 7, 2, 5, 4],
+            "quantity": [2, 1, 1, 2, 1, 1, 2, 1, 1, 1],
+        }
+    )
+
+    return {
+        "customers": customers,
+        "products": products,
+        "orders": orders,
+        "order_items": order_items,
+    }
+
+
+def clean_data(data: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """03: Clean missing cities, fix negative quantities, deduplicate, and check integrity."""
+    customers = data["customers"].copy()
+    products = data["products"].copy()
+    orders = data["orders"].copy()
+    order_items = data["order_items"].copy()
+
+    # 1) Fix missing or blank city values
+    city_clean = customers["city"].fillna("").astype(str).str.strip()
+    customers["city"] = np.where(city_clean == "", "Unknown", city_clean)
+
+    # 2) Ensure numeric price and non-negative quantity
+    products["price"] = pd.to_numeric(products["price"], errors="coerce").fillna(0.0)
+    order_items["quantity"] = pd.to_numeric(order_items["quantity"], errors="coerce").fillna(0).abs().astype(int)
+
+    # 3) Deduplicate customers by (first_name, last_name, registration_date), keeping earliest id
+    customers = (
+        customers.sort_values("customer_id")
+        .drop_duplicates(subset=["first_name", "last_name", "registration_date"], keep="first")
+        .reset_index(drop=True)
+    )
+
+    # 4) Remove orphaned order_items referencing non-existent orders or products
+    order_items = order_items[
+        order_items["order_id"].isin(orders["order_id"])
+        & order_items["product_id"].isin(products["product_id"])
+    ].reset_index(drop=True)
+
+    # 5) Sanity checks: zero-quantity orders & zero-price products
+    order_qty = orders[["order_id"]].merge(
+        order_items.groupby("order_id", as_index=False)["quantity"].sum(),
+        on="order_id",
+        how="left",
+    )
+    zero_qty_orders = order_qty[order_qty["quantity"].fillna(0) == 0]["order_id"].tolist()
+    zero_price_products = products[products["price"] == 0]["product_id"].tolist()
+
+    if zero_qty_orders:
+        print(f"Sanity check - orders with total quantity 0: {zero_qty_orders}")
+    if zero_price_products:
+        print(f"Sanity check - products with price 0: {zero_price_products}")
+
+    return {
+        "customers": customers,
+        "products": products,
+        "orders": orders,
+        "order_items": order_items,
+    }
+
+
+def build_line_items(data: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Join order_items, orders, products, and customers with line revenue."""
+    df = (
+        data["order_items"]
+        .merge(data["orders"], on="order_id", how="inner")
+        .merge(data["products"], on="product_id", how="inner")
+        .merge(data["customers"], on="customer_id", how="inner")
+    )
+    df["line_revenue"] = df["quantity"] * df["price"]
+    return df
+
+
+def basic_kpis(data: dict[str, pd.DataFrame], lines: pd.DataFrame) -> dict[str, object]:
+    """04: Core KPIs, orders per city, average basket value, and daily revenue."""
+    total_revenue = lines["line_revenue"].sum()
+    total_orders = len(data["orders"])
+    order_totals = lines.groupby("order_id", as_index=False)["line_revenue"].sum()
+    avg_basket_value = order_totals["line_revenue"].mean() if not order_totals.empty else 0.0
+
+    orders_per_city = (
+        data["orders"]
+        .merge(data["customers"][["customer_id", "city"]], on="customer_id", how="left")
+        .groupby("city", as_index=False)["order_id"]
+        .count()
+        .rename(columns={"order_id": "total_orders"})
+        .sort_values("total_orders", ascending=False)
+    )
+
+    daily_revenue = (
+        lines.groupby("order_date", as_index=False)["line_revenue"]
+        .sum()
+        .rename(columns={"line_revenue": "daily_revenue"})
+        .sort_values("order_date", ascending=False)
+        .head(30)
+    )
+
+    return {
+        "total_revenue": total_revenue,
+        "total_orders": total_orders,
+        "avg_basket_value": avg_basket_value,
+        "orders_per_city": orders_per_city,
+        "daily_revenue": daily_revenue,
+    }
+
+
+def customer_analysis(data: dict[str, pd.DataFrame], lines: pd.DataFrame) -> dict[str, object]:
+    """05: Top spenders, visit frequency, repeat purchase rate, and 2022 cohort."""
+    top_customers = (
+        lines.groupby(["customer_id", "first_name", "last_name"], as_index=False)["line_revenue"]
+        .sum()
+        .rename(columns={"line_revenue": "total_spent"})
+        .sort_values("total_spent", ascending=False)
+        .head(10)
+    )
+
+    visit_frequency = (
+        data["orders"]
+        .groupby("customer_id", as_index=False)["order_date"]
+        .nunique()
+        .rename(columns={"order_date": "visit_days"})
+        .sort_values("visit_days", ascending=False)
+    )
+
+    cust_orders = data["orders"].groupby("customer_id", as_index=False)["order_id"].count()
+    repeat_purchase_rate = (
+        (cust_orders["order_id"] > 1).mean() * 100.0 if not cust_orders.empty else 0.0
+    )
+
+    cohort_2022 = (
+        lines[
+            (lines["registration_date"] >= "2022-01-01")
+            & (lines["registration_date"] < "2023-01-01")
+        ]
+        .groupby(["customer_id", "registration_date"], as_index=False)["line_revenue"]
+        .sum()
+        .rename(columns={"line_revenue": "total_spent"})
+        .sort_values("total_spent", ascending=False)
+    )
+
+    return {
+        "top_customers": top_customers,
+        "visit_frequency": visit_frequency,
+        "repeat_purchase_rate": repeat_purchase_rate,
+        "cohort_2022": cohort_2022,
+    }
+
+
+def product_analysis(lines: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """06: Top products by quantity, category revenue, and monthly product seasonality."""
+    top_products = (
+        lines.groupby(["product_id", "product_name"], as_index=False)["quantity"]
+        .sum()
+        .rename(columns={"quantity": "total_quantity"})
+        .sort_values("total_quantity", ascending=False)
+        .head(20)
+    )
+
+    revenue_by_category = (
+        lines.groupby("category", as_index=False)["line_revenue"]
+        .sum()
+        .rename(columns={"line_revenue": "revenue"})
+        .sort_values("revenue", ascending=False)
+    )
+
+    monthly_seasonality = (
+        lines.assign(month=lines["order_date"].dt.to_period("M").dt.to_timestamp())
+        .groupby(["product_name", "month"], as_index=False)["quantity"]
+        .sum()
+        .rename(columns={"quantity": "qty"})
+        .sort_values(["product_name", "month"])
+    )
+
+    return {
+        "top_products": top_products,
+        "revenue_by_category": revenue_by_category,
+        "monthly_seasonality": monthly_seasonality,
+    }
+
+
+def rfm_segmentation(
+    data: dict[str, pd.DataFrame],
+    lines: pd.DataFrame,
+    analysis_date: str = "2024-12-31",
+) -> pd.DataFrame:
+    """07: Compute Recency, Frequency, Monetary, and 1-5 quintile scores."""
+    ref_date = pd.Timestamp(analysis_date)
+
+    monetary = lines.groupby("customer_id", as_index=False)["line_revenue"].sum().rename(
+        columns={"line_revenue": "monetary"}
+    )
+    frequency = data["orders"].groupby("customer_id", as_index=False)["order_id"].count().rename(
+        columns={"order_id": "frequency"}
+    )
+    recency = data["orders"].groupby("customer_id", as_index=False)["order_date"].max()
+    recency["recency_days"] = (ref_date - recency["order_date"]).dt.days
+    recency = recency[["customer_id", "recency_days"]]
+
+    rfm = (
+        data["customers"][["customer_id"]]
+        .merge(recency, on="customer_id", how="left")
+        .merge(frequency, on="customer_id", how="left")
+        .merge(monetary, on="customer_id", how="left")
+    )
+    rfm["frequency"] = rfm["frequency"].fillna(0).astype(int)
+    rfm["monetary"] = rfm["monetary"].fillna(0.0)
+
+    # Rank-based 1..5 scoring (handles small sample sizes without bin-edge errors)
+    n_bins = min(5, len(rfm))
+    rfm["r_score"] = (
+        pd.qcut(
+            rfm["recency_days"].rank(method="first", ascending=True),
+            q=n_bins,
+            labels=range(1, n_bins + 1),
+        ).astype(int)
+        if n_bins > 0
+        else 1
+    )
+    rfm["f_score"] = (
+        pd.qcut(
+            rfm["frequency"].rank(method="first", ascending=False),
+            q=n_bins,
+            labels=range(1, n_bins + 1),
+        ).astype(int)
+        if n_bins > 0
+        else 1
+    )
+    rfm["m_score"] = (
+        pd.qcut(
+            rfm["monetary"].rank(method="first", ascending=False),
+            q=n_bins,
+            labels=range(1, n_bins + 1),
+        ).astype(int)
+        if n_bins > 0
+        else 1
+    )
+    rfm["rfm_score"] = rfm["r_score"] + rfm["f_score"] + rfm["m_score"]
+
+    return rfm.sort_values("rfm_score", ascending=False).reset_index(drop=True)
+
+
+def store_location_analysis(
+    data: dict[str, pd.DataFrame],
+    lines: pd.DataFrame,
+    city_filter: str = "Warszawa",
+) -> dict[str, pd.DataFrame]:
+    """08: Revenue by store location, customers per city, and top products in a city."""
+    revenue_by_store = (
+        lines.groupby("store_location", dropna=False, as_index=False)["line_revenue"]
+        .sum()
+        .rename(columns={"line_revenue": "revenue"})
+        .sort_values("revenue", ascending=False)
+    )
+
+    customers_per_city = (
+        data["customers"]
+        .groupby("city", as_index=False)["customer_id"]
+        .nunique()
+        .rename(columns={"customer_id": "customers_count"})
+        .sort_values("customers_count", ascending=False)
+    )
+
+    top_products_city = (
+        lines[lines["city"] == city_filter]
+        .groupby(["city", "product_name"], as_index=False)["quantity"]
+        .sum()
+        .rename(columns={"quantity": "qty"})
+        .sort_values("qty", ascending=False)
+        .head(10)
+    )
+
+    return {
+        "revenue_by_store": revenue_by_store,
+        "customers_per_city": customers_per_city,
+        "top_products_city": top_products_city,
+    }
+
+
+def main() -> None:
+    raw_data = load_sample_data()
+    cleaned = clean_data(raw_data)
+    lines = build_line_items(cleaned)
+
+    kpis = basic_kpis(cleaned, lines)
+    cust = customer_analysis(cleaned, lines)
+    prod = product_analysis(lines)
+    rfm = rfm_segmentation(cleaned, lines, analysis_date="2024-12-31")
+    stores = store_location_analysis(cleaned, lines, city_filter="Warszawa")
+
+    print(f"Total Revenue: {kpis['total_revenue']:.2f} PLN")
+    print(f"Total Orders: {kpis['total_orders']}")
+    print(f"Average Basket Value: {kpis['avg_basket_value']:.2f} PLN")
+    print(f"Repeat Purchase Rate: {cust['repeat_purchase_rate']:.1f}%\n")
+
+    print("--- Revenue by Category ---")
+    print(prod["revenue_by_category"].to_string(index=False))
+
+    print("\n--- RFM Segmentation ---")
+    print(rfm.to_string(index=False))
+
+    print("\n--- Revenue by Store Location ---")
+    print(stores["revenue_by_store"].to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()
